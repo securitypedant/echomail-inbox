@@ -1,0 +1,8 @@
+name = "echomail-inbox"
+main = "worker.mjs"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "echomail-inbox"
