@@ -12,7 +12,7 @@
 const CSS = `:root{color-scheme:light dark}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.5 system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a}
-.wrap{max-width:56rem;margin:0 auto;padding:1.5rem 1rem}
+.wrap{max-width:90rem;margin:0 auto;padding:1.5rem 1rem}
 h1{font-size:1.25rem;font-weight:700;margin:0 0 .25rem}
 .sub{color:#64748b;font-size:.8rem;margin-bottom:1.25rem}
 table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0;border-radius:.5rem;overflow:hidden}
@@ -87,10 +87,13 @@ const DISPOSITIONS = {
 };
 
 /** ES verdict — current header first, legacy Area 1 header as fallback. */
-const disposition = (buf) => header(buf, "x-cfemailsecurity-disposition") || header(buf, "x-area1security-request-disposition");
+// The header can carry a trailing alert ID ("SUSPICIOUS 4jqJ…-2026-…") — the verdict is the first word.
+const disposition = (buf) =>
+  (header(buf, "x-cfemailsecurity-disposition") || header(buf, "x-area1security-request-disposition")).split(/[\s;,]+/)[0] ?? "";
 
 const dispPill = (disp) => {
-  const d = (disp || "").toLowerCase();
+  disp = (disp || "").split(/[\s;,]+/)[0];
+  const d = disp.toLowerCase();
   const [cls, label] = DISPOSITIONS[d] || ["", disp];
   return disp ? ` <span class="pill ${cls}">${esc(label)}</span>` : "";
 };
