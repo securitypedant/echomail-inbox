@@ -264,7 +264,7 @@ export default {
       );
     }
 
-    const listed = await env.BUCKET.list({ prefix: "msg/", limit: 200 });
+    const listed = await env.BUCKET.list({ prefix: "msg/", limit: 200, include: ["customMetadata"] });
     const rows = listed.objects
       .map(
         (o) => `<tr>
