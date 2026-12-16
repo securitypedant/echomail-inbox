@@ -19,12 +19,27 @@ node setup.mjs --domain demo.example.com --token $CLOUDFLARE_API_TOKEN
 The script (plain Node 18+, macOS/Linux/Windows, no dependencies):
 
 1. Creates the `echomail-inbox` R2 bucket and deploys the Worker.
-2. Generates a random `INBOX_KEY` secret — the printed `?key=` URL opens the inbox and plants a cookie.
-3. Via the Cloudflare API (`Zone:Read`, `Email Routing`, `DNS:Edit`):
-   - enables Email Routing on the zone
-   - points the catch-all rule at the Worker
+2. Via the Cloudflare API:
+   - enables Email Routing on the zone and points the catch-all rule at the Worker
    - `--routing-dns` also publishes Email Routing's MX/SPF records — **only** use this for direct testing; when Email Security fronts the domain the public MX must stay `*.inbound.cf-emailsecurity.net`
    - `--echomail-token <token>` writes the `_echomail.<domain>` verification TXT EchoMail asks for
+3. Asks whether to gate the inbox with **Cloudflare Access** and who may open it (emails and/or `@domains`), creates the Access app + policy on the Worker's `workers.dev` host, and stores `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` as Worker secrets. Non-interactive: `--access-emails you@example.com,@example.com`.
+
+Re-run just one part with `--routing-only` or `--access-only`.
+
+### API token permissions
+
+| Scope   | Permission                                          | Used for                           |
+|---------|-----------------------------------------------------|------------------------------------|
+| Zone    | Zone: Read                                          | zone lookup                        |
+| Zone    | Zone Settings: Edit                                 | enabling Email Routing             |
+| Zone    | Email Routing Rules: Edit                           | catch-all → Worker                 |
+| Zone    | DNS: Edit                                           | `--routing-dns`, `--echomail-token`|
+| Account | Access: Apps and Policies: Edit                     | Access app + policy                |
+| Account | Access: Organizations, Identity Providers, and Groups: Read | team domain lookup         |
+| Account | Workers Scripts: Read                               | `workers.dev` subdomain lookup     |
+
+A 403 prints the permission it most likely needs.
 
 ## After the script
 
@@ -36,4 +51,5 @@ The script (plain Node 18+, macOS/Linux/Windows, no dependencies):
 
 - The inbox keeps the newest 200 messages (older are pruned) — enough for demos, bounded storage.
 - `X-Area1Security-Request-Disposition` is surfaced as a badge on each row so ES verdicts are visible at a glance.
-- No key configured = open inbox. `INBOX_KEY` is set by the script; rotate with `npx wrangler secret put INBOX_KEY`.
+- **Fails closed.** The Worker verifies the Access JWT itself (signature, `aud`, issuer, expiry), so version preview URLs or anything else that bypasses the Access app still get a 403. Until `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set, every request is refused. For local dev only: `INBOX_OPEN=true`.
+- Change who can sign in by editing the `echomail-inbox viewers` policy in the Zero Trust dashboard.

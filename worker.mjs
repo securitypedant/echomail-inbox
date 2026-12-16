@@ -4,8 +4,9 @@
  * Email Routing delivers clean mail (post Email Security) to the `email` handler,
  * which stores the raw message in R2. `fetch` serves a minimal inbox UI.
  *
- * Auth: if the INBOX_KEY secret is set, ?key=<INBOX_KEY> once plants a cookie;
- * no key = open inbox (fine for local dev).
+ * Auth: Cloudflare Access. Every request must carry a valid Access JWT for this app
+ * (ACCESS_TEAM_DOMAIN + ACCESS_AUD), verified here so preview URLs and anything else
+ * that skips the Access app still fail closed. INBOX_OPEN=true disables auth (local dev).
  */
 
 const CSS = `:root{color-scheme:light dark}
@@ -151,12 +152,41 @@ const parseMessage = (buf) => {
   };
 };
 
-const authorized = (req, env) => {
-  if (!env.INBOX_KEY) return true;
-  const url = new URL(req.url);
-  if (url.searchParams.get("key") === env.INBOX_KEY) return "fresh";
-  const cookie = /(?:^|;\s*)inbox_key=([^;]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
-  return decodeURIComponent(cookie ?? "") === env.INBOX_KEY;
+// ---- Cloudflare Access JWT verification (RS256 via WebCrypto) ----
+const b64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+let certs = { at: 0, keys: [] };
+const accessKeys = async (team) => {
+  if (Date.now() - certs.at < 3_600_000 && certs.keys.length) return certs.keys;
+  const res = await fetch(`${team}/cdn-cgi/access/certs`);
+  if (!res.ok) throw new Error(`certs ${res.status}`);
+  certs = { at: Date.now(), keys: (await res.json()).keys ?? [] };
+  return certs.keys;
+};
+
+/** Returns the verified identity (email) or null. */
+const accessUser = async (req, env) => {
+  if (env.INBOX_OPEN === "true") return "local-dev";
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return null;
+  const team = env.ACCESS_TEAM_DOMAIN.replace(/\/$/, "").replace(/^(?!https?:\/\/)/, "https://");
+  const token =
+    req.headers.get("cf-access-jwt-assertion") ??
+    /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
+  if (!token) return null;
+  try {
+    const [h, p, sig] = token.split(".");
+    const head = JSON.parse(new TextDecoder().decode(b64url(h)));
+    const claims = JSON.parse(new TextDecoder().decode(b64url(p)));
+    const jwk = (await accessKeys(team)).find((k) => k.kid === head.kid);
+    if (!jwk || head.alg !== "RS256") return null;
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(sig), new TextEncoder().encode(`${h}.${p}`));
+    const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    const now = Date.now() / 1000;
+    if (!ok || !aud.includes(env.ACCESS_AUD) || claims.iss !== team || !(claims.exp > now) || (claims.nbf && claims.nbf > now + 60)) return null;
+    return claims.email ?? claims.common_name ?? "service-token";
+  } catch {
+    return null;
+  }
 };
 
 const html = (s, status = 200, headers = {}) =>
@@ -182,10 +212,19 @@ export default {
 
   async fetch(req, env) {
     const url = new URL(req.url);
-    const auth = authorized(req, env);
-    if (!auth) return html(page("EchoMail inbox", `<div class="empty">This inbox needs a key.<br><span class="muted">Append <code>?key=…</code> — the setup script printed it.</span></div>`), 403);
-    // Fresh key in the URL → plant the cookie and strip the query.
-    const cookieHdr = auth === "fresh" ? { "set-cookie": `inbox_key=${encodeURIComponent(url.searchParams.get("key"))}; Path=/; HttpOnly; Secure; SameSite=Lax` } : {};
+    const user = await accessUser(req, env);
+    if (!user) {
+      const configured = env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD;
+      return html(
+        page(
+          "EchoMail inbox",
+          configured
+            ? `<div class="empty">Access denied.<br><span class="muted">Open this inbox through its Cloudflare Access URL and sign in.</span></div>`
+            : `<div class="empty">This inbox isn't gated yet.<br><span class="muted">Re-run <code>node setup.mjs --access-only</code>, or set the <code>ACCESS_TEAM_DOMAIN</code> and <code>ACCESS_AUD</code> secrets.</span></div>`,
+        ),
+        403,
+      );
+    }
 
     if (req.method === "POST" && url.pathname === "/clear") {
       const listed = await env.BUCKET.list({ prefix: "msg/" });
@@ -219,8 +258,6 @@ export default {
            ${body}
            <form method="post" action="/m/${encodeURIComponent(key)}/delete" style="margin-top:1rem"><button class="btn danger" onclick="return confirm('Delete this message?')">Delete</button></form>`,
         ),
-        200,
-        cookieHdr,
       );
     }
 
@@ -248,8 +285,6 @@ export default {
            : `<div class="empty">No mail yet — send something to a persona on this domain.</div>`}
          </div>`,
       ),
-      200,
-      cookieHdr,
     );
   },
 };
