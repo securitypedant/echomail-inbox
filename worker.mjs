@@ -29,20 +29,25 @@ a:hover{text-decoration:underline}
 iframe.body{width:100%;min-height:60vh;border:1px solid #e2e8f0;border-radius:.5rem;background:#fff}
 pre.body{white-space:pre-wrap;font:12px/1.5 ui-monospace,monospace;background:#fff;border:1px solid #e2e8f0;border-radius:.5rem;padding:.75rem}
 .empty{padding:3rem 1rem;text-align:center;color:#64748b}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;margin-top:1.25rem}
+input.txt{font:inherit;padding:.3rem .6rem;border:1px solid #cbd5e1;border-radius:.375rem;background:#fff;color:inherit}
+.pager{display:flex;justify-content:space-between;align-items:center;margin-top:.75rem;color:#64748b;font-size:.8rem}
+.pager a.btn,.pager span.btn{font-size:.8rem}
+.pager span.btn{opacity:.4;cursor:default}
 @media (prefers-color-scheme:dark){
 body{background:#020617;color:#f1f5f9}
 table{background:#0f172a;border-color:#334155}
 th{background:#0f172a;border-color:#334155;color:#94a3b8}
 td{border-color:#1e293b}
-.hdr,pre.body,iframe.body,.btn{background:#0f172a;border-color:#334155;color:#f1f5f9}
+.hdr,pre.body,iframe.body,.btn,input.txt{background:#0f172a;border-color:#334155;color:#f1f5f9}
 .pill{background:#14532d;color:#86efac}.pill.bad{background:#7f1d1d;color:#fca5a5}
 }`;
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const page = (title, body) =>
-  `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style><meta http-equiv="refresh" content="30"></head><body><div class="wrap">${body}</div></body></html>`;
+const page = (title, body, refresh = false) =>
+  `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style>${refresh ? '<meta http-equiv="refresh" content="30">' : ""}</head><body><div class="wrap">${body}</div></body></html>`;
 
 /** Read a raw message's headers block (first 16 KB is plenty) and pull one header, unfolding + RFC2047-decoding it. */
 const header = (buf, name) => {
@@ -98,12 +103,42 @@ const dispPill = (disp) => {
   return disp ? ` <span class="pill ${cls}">${esc(label)}</span>` : "";
 };
 
-/** Keep the newest KEEP messages, deleting the rest — bounds storage for long-running demo inboxes. */
-const KEEP = 200;
-const prune = async (env) => {
-  const listed = await env.BUCKET.list({ prefix: "msg/" });
-  const stale = listed.objects.slice(KEEP).map((o) => o.key);
-  if (stale.length) await env.BUCKET.delete(stale);
+// ---- storage limit ----
+// The newest N messages are kept; older ones are deleted on arrival. N is set in the UI (stored in
+// R2 at SETTINGS_KEY), else the MAX_MESSAGES var, else DEFAULT_LIMIT.
+const SETTINGS_KEY = "config/settings.json";
+const DEFAULT_LIMIT = 1000;
+const LIMIT_MIN = 10;
+const LIMIT_MAX = 10000;
+const PAGE_SIZE = 50;
+
+const clampLimit = (n) => Math.max(LIMIT_MIN, Math.min(LIMIT_MAX, Math.round(Number(n) || DEFAULT_LIMIT)));
+const getLimit = async (env) => {
+  const obj = await env.BUCKET.get(SETTINGS_KEY);
+  const saved = obj ? (await obj.json().catch(() => ({}))).maxMessages : undefined;
+  return clampLimit(saved ?? env.MAX_MESSAGES ?? DEFAULT_LIMIT);
+};
+
+/** Every message object, newest first (keys sort newest-first), following R2 cursors. */
+const listAll = async (env, withMeta = false) => {
+  const out = [];
+  let cursor;
+  do {
+    const page = await env.BUCKET.list({ prefix: "msg/", cursor, ...(withMeta ? { include: ["customMetadata"] } : {}) });
+    out.push(...page.objects);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return out;
+};
+
+const deleteKeys = async (env, keys) => {
+  for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
+};
+
+/** Keep the newest `limit` messages, deleting the rest. */
+const prune = async (env, limit) => {
+  const all = await listAll(env);
+  await deleteKeys(env, all.slice(limit ?? (await getLimit(env))).map((o) => o.key));
 };
 
 /** Split raw message into headers text + decoded {text, html} bodies from the best parts. */
@@ -203,16 +238,14 @@ export default {
     const raw = await new Response(message.raw).arrayBuffer();
     // Reversed-timestamp key: lexical order == newest first, so R2 list needs no sort.
     const key = `msg/${String(9999999999999 - Date.now()).padStart(13, "0")}-${crypto.randomUUID().slice(0, 8)}.eml`;
-    ctx.waitUntil(
-      env.BUCKET.put(key, raw, {
-        customMetadata: {
-          from: message.from,
-          to: message.to,
-          subject: header(raw, "subject").slice(0, 300),
-          disp: disposition(raw).slice(0, 40),
-        },
-      }),
-    );
+    await env.BUCKET.put(key, raw, {
+      customMetadata: {
+        from: message.from,
+        to: message.to,
+        subject: header(raw, "subject").slice(0, 300),
+        disp: disposition(raw).slice(0, 40),
+      },
+    });
     ctx.waitUntil(prune(env));
   },
 
@@ -233,8 +266,14 @@ export default {
     }
 
     if (req.method === "POST" && url.pathname === "/clear") {
-      const listed = await env.BUCKET.list({ prefix: "msg/" });
-      if (listed.objects.length) await env.BUCKET.delete(listed.objects.map((o) => o.key));
+      await deleteKeys(env, (await listAll(env)).map((o) => o.key));
+      return new Response(null, { status: 303, headers: { location: "/" } });
+    }
+
+    if (req.method === "POST" && url.pathname === "/settings") {
+      const limit = clampLimit((await req.formData()).get("max"));
+      await env.BUCKET.put(SETTINGS_KEY, JSON.stringify({ maxMessages: limit }), { httpMetadata: { contentType: "application/json" } });
+      await prune(env, limit);
       return new Response(null, { status: 303, headers: { location: "/" } });
     }
 
@@ -267,8 +306,20 @@ export default {
       );
     }
 
-    const listed = await env.BUCKET.list({ prefix: "msg/", limit: 200, include: ["customMetadata"] });
-    const rows = listed.objects
+    const q = (url.searchParams.get("q") ?? "").trim();
+    const ql = q.toLowerCase();
+    const [all, limit] = await Promise.all([listAll(env, true), getLimit(env)]);
+    const matches = ql
+      ? all.filter((o) => {
+          const m = o.customMetadata ?? {};
+          return [m.from, m.to, m.subject, m.disp].some((v) => (v ?? "").toLowerCase().includes(ql));
+        })
+      : all;
+    const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+    const pg = Math.min(pages, Math.max(1, Number(url.searchParams.get("page")) || 1));
+    const shown = matches.slice((pg - 1) * PAGE_SIZE, pg * PAGE_SIZE);
+    const link = (p) => `/?${new URLSearchParams({ ...(q ? { q } : {}), ...(p > 1 ? { page: String(p) } : {}) })}`;
+    const rows = shown
       .map(
         (o) => `<tr>
           <td class="muted" style="white-space:nowrap">${esc(new Date(o.uploaded).toISOString().replace("T", " ").slice(0, 16))}</td>
@@ -278,18 +329,44 @@ export default {
         </tr>`,
       )
       .join("");
+    const live = !q && pg === 1; // only auto-refresh the newest page, never mid-search
+    const summary = q
+      ? `${matches.length} of ${all.length} message${all.length === 1 ? "" : "s"} match “${esc(q)}”`
+      : `${all.length} message${all.length === 1 ? "" : "s"} · keeping the newest ${limit}${live ? " · auto-refreshes every 30s" : ""}`;
+    const nav = (p, label) => (p >= 1 && p <= pages && p !== pg ? `<a class="btn" href="${link(p)}">${label}</a>` : `<span class="btn">${label}</span>`);
     return html(
       page(
         "EchoMail inbox",
         `<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap">
-           <div><h1>EchoMail inbox</h1><div class="sub" style="margin:0">${listed.objects.length} message${listed.objects.length === 1 ? "" : "s"} · auto-refreshes every 30s</div></div>
-           <form method="post" action="/clear" onsubmit="return confirm('Delete every message?')"><button class="btn danger">Clear inbox</button></form>
+           <div><h1>EchoMail inbox</h1><div class="sub" style="margin:0">${summary}</div></div>
+           <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
+             <form method="post" action="/settings" style="display:flex;gap:.35rem;align-items:center">
+               <label class="muted" for="max" style="font-size:.8rem">Keep newest</label>
+               <input class="txt" id="max" name="max" type="number" min="${LIMIT_MIN}" max="${LIMIT_MAX}" value="${limit}" style="width:6rem">
+               <button class="btn" onclick="return confirm('Messages beyond this limit are deleted, oldest first. Continue?')">Save</button>
+             </form>
+             <form method="post" action="/clear" onsubmit="return confirm('Delete every message?')"><button class="btn danger">Clear inbox</button></form>
+           </div>
          </div>
-         <div style="margin-top:1.25rem">
+         <form method="get" action="/" class="bar">
+           <div style="display:flex;gap:.5rem;flex:1;min-width:16rem">
+             <input class="txt" type="search" name="q" value="${esc(q)}" placeholder="Search from, to, subject or verdict" style="flex:1">
+             <button class="btn">Search</button>
+             ${q ? `<a class="btn" href="/">Clear</a>` : ""}
+           </div>
+         </form>
+         <div style="margin-top:.75rem">
          ${rows
-           ? `<table><thead><tr><th>Received (UTC)</th><th>From</th><th>To</th><th>Subject</th></tr></thead><tbody>${rows}</tbody></table>`
-           : `<div class="empty">No mail yet — send something to a persona on this domain.</div>`}
+           ? `<table><thead><tr><th>Received (UTC)</th><th>From</th><th>To</th><th>Subject</th></tr></thead><tbody>${rows}</tbody></table>
+              <div class="pager">
+                <span>${(pg - 1) * PAGE_SIZE + 1}–${(pg - 1) * PAGE_SIZE + shown.length} of ${matches.length}</span>
+                <span style="display:flex;gap:.35rem">${nav(1, "« Newest")}${nav(pg - 1, "‹ Newer")}<span style="padding:.3rem .5rem">Page ${pg} of ${pages}</span>${nav(pg + 1, "Older ›")}${nav(pages, "Oldest »")}</span>
+              </div>`
+           : q
+             ? `<div class="empty">No messages match “${esc(q)}”.</div>`
+             : `<div class="empty">No mail yet — send something to a persona on this domain.</div>`}
          </div>`,
+        live,
       ),
     );
   },

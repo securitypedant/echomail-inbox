@@ -49,7 +49,8 @@ A 403 prints the permission it most likely needs.
 
 ## Notes
 
-- The inbox keeps the newest 200 messages (older are pruned) — enough for demos, bounded storage.
+- **Storage limit:** the inbox keeps the newest N messages and deletes older ones as new mail arrives. Set N with **Keep newest** in the inbox header (10–10,000, saved in R2); the default is 1,000, or the `MAX_MESSAGES` var if set.
+- **Search and pages:** search matches From, To, Subject and verdict; results show 50 per page. Only the newest page auto-refreshes (every 30s), so searching or paging back isn't interrupted.
 - The Email Security verdict (`X-CFEmailSecurity-Disposition`, falling back to the legacy `X-Area1Security-Request-Disposition`) is surfaced as a badge on each row so ES verdicts are visible at a glance.
 - **Fails closed.** The Worker verifies the Access JWT itself (signature, `aud`, issuer, expiry), so version preview URLs or anything else that bypasses the Access app still get a 403. Until `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set, every request is refused. For local dev only: `INBOX_OPEN=true`.
 - Change who can sign in by editing the `echomail-inbox viewers` policy in the Zero Trust dashboard.
