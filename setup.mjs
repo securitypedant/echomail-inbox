@@ -102,7 +102,7 @@ const NEED = {
   enable: "Zone → Zone Settings: Edit (or enable Email Routing in the dash)",
   catchall: "Zone → Email Routing Rules: Edit",
   dns: "Zone → DNS: Edit",
-  access: "Account → Access: Apps and Policies: Edit",
+  access: "Account → Access: Apps and Policies: Edit (shown as \"Access: Apps Write\" + \"Access: Policies Write\" in newer dashboards)",
   org: "Account → Access: Organizations, Identity Providers, and Groups: Read",
   subdomain: "Account → Workers Scripts: Read",
 };
@@ -215,7 +215,12 @@ if (api && !ONLY_ROUTING && !args["no-access"] && !args["skip-api"]) {
   const yn = args["access-emails"] ? "y" : await ask("Gate the inbox with a Cloudflare Access app? [Y/n] ", "y");
   if (/^y/i.test(yn)) {
     if (!accountId && DOMAIN) accountId = (await api("GET", `/zones?name=${encodeURIComponent(DOMAIN)}`)).result?.[0]?.account?.id ?? null;
-    if (!accountId) accountId = (await api("GET", "/accounts")).result?.[0]?.id ?? null;
+    if (!accountId) {
+      const accts = (await api("GET", "/accounts")).result ?? [];
+      if (accts.length > 1) console.log(`This token can see ${accts.length} accounts — pass --domain so the zone's account is used (picking ${accts[0].name}).`);
+      accountId = accts[0]?.id ?? null;
+    }
+    console.log(`Account: ${accountId ?? "unknown"} · token from ${args.token ? "--token" : "CLOUDFLARE_API_TOKEN env"}`);
     const sub = accountId ? await api("GET", `/accounts/${accountId}/workers/subdomain`) : null;
     const org = accountId ? await api("GET", `/accounts/${accountId}/access/organizations`) : null;
     const host = args["inbox-host"] ?? (sub?.result?.subdomain ? `${NAME}.${sub.result.subdomain}.workers.dev` : null);
@@ -230,27 +235,23 @@ if (api && !ONLY_ROUTING && !args["no-access"] && !args["skip-api"]) {
         .filter(Boolean);
       if (!emails.length) console.log("No emails given — skipping. Re-run with --access-only when ready.");
       else {
-        // Reuse an existing app on this host (re-runs), else create policy + app.
+        // Reuse an existing app on this host (re-runs), else create it. The policy is defined inline on
+        // the app first — that only needs Access: Apps Write. A standalone reusable policy (fallback)
+        // additionally needs the Access policies permission.
         const apps = await api("GET", `/accounts/${accountId}/access/apps`);
         let app = (apps.result ?? []).find((a) => a.domain === host);
         if (!app) {
-          const pol = await api("POST", `/accounts/${accountId}/access/policies`, {
-            name: `${NAME} viewers`,
-            decision: "allow",
-            include: emails.map(includeRule),
-          });
-          if (!pol.ok) console.log(fail("Creating the Access policy", pol, NEED.access));
-          else {
-            const created = await api("POST", `/accounts/${accountId}/access/apps`, {
-              name: `${NAME} inbox`,
-              domain: host,
-              type: "self_hosted",
-              session_duration: "24h",
-              policies: [{ id: pol.result.id, precedence: 1 }],
-            });
-            if (created.ok) app = created.result;
-            else console.log(fail("Creating the Access app", created, NEED.access));
+          const appBody = { name: `${NAME} inbox`, domain: host, type: "self_hosted", session_duration: "24h" };
+          const rule = { name: `${NAME} viewers`, decision: "allow", include: emails.map(includeRule) };
+          let created = await api("POST", `/accounts/${accountId}/access/apps`, { ...appBody, policies: [{ ...rule, precedence: 1 }] });
+          if (!created.ok) {
+            const pol = await api("POST", `/accounts/${accountId}/access/policies`, rule);
+            created = pol.ok
+              ? await api("POST", `/accounts/${accountId}/access/apps`, { ...appBody, policies: [{ id: pol.result.id, precedence: 1 }] })
+              : created;
           }
+          if (created.ok) app = created.result;
+          else console.log(fail("Creating the Access app", created, NEED.access));
         } else {
           console.log(`Access app for ${host} already exists — reusing it (edit its policy in the Zero Trust dash).`);
         }
@@ -268,6 +269,11 @@ if (api && !ONLY_ROUTING && !args["no-access"] && !args["skip-api"]) {
 }
 
 // 5) What's left
+if (ONLY_ACCESS || ONLY_ROUTING) {
+  say("Done");
+  if (accessUrl) console.log(`Inbox URL:   ${accessUrl}  (sign in through Cloudflare Access)`);
+  process.exit(0);
+}
 say("Done — remaining steps");
 console.log(`Inbox URL:   ${accessUrl ?? `https://${NAME}.<your-subdomain>.workers.dev`}
   ${accessUrl ? "(gated by Cloudflare Access — sign in with an allowed email)" : "(NOT gated yet — the Worker refuses requests until you run: node setup.mjs --access-only)"}
