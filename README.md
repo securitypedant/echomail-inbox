@@ -50,6 +50,6 @@ A 403 prints the permission it most likely needs.
 ## Notes
 
 - The inbox keeps the newest 200 messages (older are pruned) — enough for demos, bounded storage.
-- `X-Area1Security-Request-Disposition` is surfaced as a badge on each row so ES verdicts are visible at a glance.
+- The Email Security verdict (`X-CFEmailSecurity-Disposition`, falling back to the legacy `X-Area1Security-Request-Disposition`) is surfaced as a badge on each row so ES verdicts are visible at a glance.
 - **Fails closed.** The Worker verifies the Access JWT itself (signature, `aud`, issuer, expiry), so version preview URLs or anything else that bypasses the Access app still get a 403. Until `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set, every request is refused. For local dev only: `INBOX_OPEN=true`.
 - Change who can sign in by editing the `echomail-inbox viewers` policy in the Zero Trust dashboard.

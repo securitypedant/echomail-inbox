@@ -86,6 +86,9 @@ const DISPOSITIONS = {
   clean: ["", "Clean"],
 };
 
+/** ES verdict — current header first, legacy Area 1 header as fallback. */
+const disposition = (buf) => header(buf, "x-cfemailsecurity-disposition") || header(buf, "x-area1security-request-disposition");
+
 const dispPill = (disp) => {
   const d = (disp || "").toLowerCase();
   const [cls, label] = DISPOSITIONS[d] || ["", disp];
@@ -203,7 +206,7 @@ export default {
           from: message.from,
           to: message.to,
           subject: header(raw, "subject").slice(0, 300),
-          disp: header(raw, "x-area1security-request-disposition").slice(0, 40),
+          disp: disposition(raw).slice(0, 40),
         },
       }),
     );
@@ -244,7 +247,7 @@ export default {
       if (!obj) return html(page("Not found", `<div class="empty">Message not found — it may have been pruned.</div>`), 404);
       const buf = await obj.arrayBuffer();
       const msg = parseMessage(buf);
-      const disp = header(buf, "x-area1security-request-disposition");
+      const disp = disposition(buf);
       const body = msg.html
         ? `<iframe class="body" sandbox srcdoc="${esc(msg.html)}"></iframe>`
         : `<pre class="body">${esc(msg.text ?? "(no text body)")}</pre>`;
