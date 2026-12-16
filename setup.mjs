@@ -71,8 +71,16 @@ const DOMAIN = args.domain;
 const TOKEN = args.token ?? process.env.CLOUDFLARE_API_TOKEN;
 
 const say = (s) => console.log(`\n=== ${s} ===`);
+// Extra env for wrangler — set to pin the zone's account so the Worker lands where Email Routing can use it.
+const wranglerEnv = {};
 const run = (cmd, argv, input) => {
-  const r = spawnSync(cmd, argv, { cwd: dir, input, stdio: ["pipe", "inherit", "inherit"], shell: process.platform === "win32" });
+  const r = spawnSync(cmd, argv, {
+    cwd: dir,
+    input,
+    env: { ...process.env, ...wranglerEnv },
+    stdio: ["pipe", "inherit", "inherit"],
+    shell: process.platform === "win32",
+  });
   return r.status === 0;
 };
 const wrangler = (...a) => run("npx", ["wrangler", ...a]);
@@ -115,6 +123,17 @@ const DO_DEPLOY = !ONLY_ROUTING && !ONLY_ACCESS;
 let accountId = null;
 let accessUrl = null;
 
+// 0) Resolve the zone's account first: the catch-all can only target a Worker in the same account,
+// and wrangler can't prompt for an account when run from this script.
+if (api && DOMAIN) {
+  const z = await api("GET", `/zones?name=${encodeURIComponent(DOMAIN)}`);
+  accountId = z.result?.[0]?.account?.id ?? null;
+  if (accountId && !process.env.CLOUDFLARE_ACCOUNT_ID) {
+    wranglerEnv.CLOUDFLARE_ACCOUNT_ID = accountId;
+    console.log(`Using account ${accountId} (${z.result[0].account.name ?? "owner of " + DOMAIN}) for the Worker and bucket.`);
+  }
+}
+
 if (DO_DEPLOY) {
   // 1) R2 bucket (idempotent — wrangler errors if it exists, which is fine)
   say("R2 bucket");
@@ -124,7 +143,21 @@ if (DO_DEPLOY) {
   // 2) Deploy the worker
   say("Deploy worker");
   if (!wrangler("deploy")) {
-    console.error("Deploy failed — fix the error above and re-run.");
+    const usingToken = !!process.env.CLOUDFLARE_API_TOKEN;
+    console.error(`
+Deploy failed. A 403 / "No access to the specified resource" means wrangler's credentials can't
+create Workers in ${wranglerEnv.CLOUDFLARE_ACCOUNT_ID ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "the selected account"}.
+${
+  usingToken
+    ? `  • CLOUDFLARE_API_TOKEN is set in your environment, so wrangler deploys with that token
+    (not your \`wrangler login\` session). Either add Account → Workers Scripts: Edit and
+    Account → Workers R2 Storage: Edit to it, or unset it and pass the token only via --token:
+      unset CLOUDFLARE_API_TOKEN            (PowerShell: Remove-Item Env:CLOUDFLARE_API_TOKEN)
+      node setup.mjs --domain ${DOMAIN ?? "<domain>"} --token <token>`
+    : `  • Check \`npx wrangler whoami\` lists the account above and your role can deploy Workers.`
+}
+  • Pass --domain so the Worker is deployed into the account that owns the zone.
+Then re-run.`);
     process.exit(1);
   }
 }

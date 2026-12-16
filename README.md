@@ -39,6 +39,8 @@ Re-run just one part with `--routing-only` or `--access-only`.
 | Account | Access: Organizations, Identity Providers, and Groups: Read | team domain lookup         |
 | Account | Workers Scripts: Read                               | `workers.dev` subdomain lookup     |
 
+`wrangler` deploys with your `wrangler login` session — **unless `CLOUDFLARE_API_TOKEN` is exported**, in which case it uses that token and it also needs **Account → Workers Scripts: Edit** and **Account → Workers R2 Storage: Edit**. Simplest: don't export it; pass it with `--token` only. The script deploys into the account that owns `--domain`, since Email Routing can only route to a Worker in the same account.
+
 A 403 prints the permission it most likely needs.
 
 ## After the script
