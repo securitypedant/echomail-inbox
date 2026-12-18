@@ -230,8 +230,23 @@ const accessUser = async (req, env) => {
   }
 };
 
+// Pages may only be framed by the inbox itself (the message body is a sandboxed srcdoc iframe), never by another site.
 const html = (s, status = 200, headers = {}) =>
-  new Response(s, { status, headers: { "content-type": "text/html; charset=utf-8", ...headers } });
+  new Response(s, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "x-frame-options": "SAMEORIGIN",
+      "content-security-policy": "frame-ancestors 'self'",
+      ...headers,
+    },
+  });
+
+/** Cross-site form posts carry the Access cookie too: only accept state changes from this inbox's own pages. */
+const sameOrigin = (req, url) => {
+  const origin = req.headers.get("origin");
+  return origin ? origin === url.origin : req.headers.get("sec-fetch-site") === "same-origin";
+};
 
 export default {
   async email(message, env, ctx) {
@@ -264,6 +279,8 @@ export default {
         403,
       );
     }
+
+    if (req.method === "POST" && !sameOrigin(req, url)) return html(page("EchoMail inbox", `<div class="empty">Cross-site request refused.</div>`), 403);
 
     if (req.method === "POST" && url.pathname === "/clear") {
       await deleteKeys(env, (await listAll(env)).map((o) => o.key));

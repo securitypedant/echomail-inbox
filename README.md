@@ -12,7 +12,7 @@ EchoMail relay → MX: Email Security → verdict → Email Routing → this Wor
 
 ```sh
 git clone <this repo> && cd echomail-inbox
-npm install
+npm ci
 node setup.mjs --domain demo.example.com --token $CLOUDFLARE_API_TOKEN
 ```
 

@@ -83,7 +83,8 @@ const run = (cmd, argv, input) => {
   });
   return r.status === 0;
 };
-const wrangler = (...a) => run("npx", ["wrangler", ...a]);
+// --no-install: always the wrangler pinned in package-lock.json (run `npm ci` first), never whatever the registry has today.
+const wrangler = (...a) => run("npx", ["--no-install", "wrangler", ...a]);
 
 const api = TOKEN
   ? async (method, p, body) => {
@@ -137,7 +138,7 @@ if (api && DOMAIN) {
 if (DO_DEPLOY) {
   // 1) R2 bucket (idempotent — wrangler errors if it exists, which is fine)
   say("R2 bucket");
-  run("npx", ["wrangler", "r2", "bucket", "create", BUCKET]);
+  wrangler("r2", "bucket", "create", BUCKET);
   console.log("(ignored error above = bucket already exists)");
 
   // 2) Deploy the worker
@@ -241,7 +242,15 @@ if (api && !ONLY_ROUTING && !args["no-access"] && !args["skip-api"]) {
         const apps = await api("GET", `/accounts/${accountId}/access/apps`);
         let app = (apps.result ?? []).find((a) => a.domain === host);
         if (!app) {
-          const appBody = { name: `${NAME} inbox`, domain: host, type: "self_hosted", session_duration: "24h" };
+          // Lax + HttpOnly: other sites can't ride the session cookie (cross-site posts, framing) and scripts can't read it.
+          const appBody = {
+            name: `${NAME} inbox`,
+            domain: host,
+            type: "self_hosted",
+            session_duration: "24h",
+            same_site_cookie_attribute: "lax",
+            http_only_cookie_attribute: true,
+          };
           const rule = { name: `${NAME} viewers`, decision: "allow", include: emails.map(includeRule) };
           let created = await api("POST", `/accounts/${accountId}/access/apps`, { ...appBody, policies: [{ ...rule, precedence: 1 }] });
           if (!created.ok) {
@@ -256,8 +265,8 @@ if (api && !ONLY_ROUTING && !args["no-access"] && !args["skip-api"]) {
           console.log(`Access app for ${host} already exists — reusing it (edit its policy in the Zero Trust dash).`);
         }
         if (app?.aud) {
-          const okTeam = run("npx", ["wrangler", "secret", "put", "ACCESS_TEAM_DOMAIN"], `https://${team}`);
-          const okAud = run("npx", ["wrangler", "secret", "put", "ACCESS_AUD"], app.aud);
+          const okTeam = run("npx", ["--no-install", "wrangler", "secret", "put", "ACCESS_TEAM_DOMAIN"], `https://${team}`);
+          const okAud = run("npx", ["--no-install", "wrangler", "secret", "put", "ACCESS_AUD"], app.aud);
           accessUrl = `https://${host}`;
           console.log(okTeam && okAud ? `Access app "${app.name}" gates ${host} → allowed: ${emails.join(", ") || "(existing policy)"}` : "Could not store the Access secrets — set ACCESS_TEAM_DOMAIN / ACCESS_AUD with `npx wrangler secret put`.");
         }
